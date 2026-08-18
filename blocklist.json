@@ -1,0 +1,26 @@
+{
+  "_comment": "KittyGuard seed blocklist. Replace with real feed data via updater.js later.",
+  "_sources": [
+    "URLhaus: https://urlhaus.abuse.ch/downloads/text/",
+    "PhishTank: https://data.phishtank.com/data/online-valid.json",
+    "OpenPhish: https://openphish.com/feed.txt"
+  ],
+  "_updated": "2024-01-01",
+  "domains": [
+    "malware-test.example.com",
+    "phishing-demo.example.com",
+    "evil-bank-login.example.net",
+
+    "microsoft-support-help-center.com",
+    "apple-id-verify-now.com",
+    "paypa1.com",
+    "secure-paypal-login.net",
+    "amazon-order-suspended.net",
+    "netf1ix.com",
+    "login-facebook-secure.com",
+
+    "update-adobe-flash.com",
+    "free-virus-scan-now.net",
+    "your-pc-is-infected.com"
+  ]
+}

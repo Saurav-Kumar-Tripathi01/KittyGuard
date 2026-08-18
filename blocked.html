@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KittyGuard — Blocked</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700&display=swap');
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:      #0f0f13;
+      --surface: #1a1a22;
+      --border:  #2e2e3a;
+      --accent:  #ff6b6b;
+      --safe:    #6bcb77;
+      --text:    #f0f0f0;
+      --muted:   #888898;
+      --yellow:  #ffd93d;
+      --radius:  16px;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Space Grotesk', system-ui, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .page {
+      width: 100%;
+      max-width: 560px;
+      padding: 2rem;
+      text-align: center;
+      /* Page content fades in after cat finishes walking */
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 0.5s ease, transform 0.5s ease;
+    }
+
+    .page.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ── Walking cat stage ── */
+    #cat-stage {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 100;
+    }
+
+    #walking-cat {
+      position: absolute;
+      bottom: 48px;
+      /* Start off-screen left */
+      left: -160px;
+      width: 120px;
+      filter: drop-shadow(0 0 24px rgba(255,107,107,0.4));
+      /* Walk in: slides right over 1.8s, ends centered */
+      animation: walk-in 1.8s cubic-bezier(0.22,1,0.36,1) 0.3s forwards;
+    }
+
+    @keyframes walk-in {
+      0%   { left: -160px; }
+      100% { left: calc(50% - 60px); }
+    }
+
+    /* Cat body bob while walking */
+    #walking-cat .cat-body-group {
+      animation: body-bob 0.3s ease-in-out infinite;
+      transform-origin: center bottom;
+    }
+
+    @keyframes body-bob {
+      0%, 100% { transform: translateY(0) rotate(-1deg); }
+      50%       { transform: translateY(-4px) rotate(1deg); }
+    }
+
+    /* Legs swing while walking */
+    #leg-fl { animation: leg-swing-a 0.3s ease-in-out infinite; transform-origin: 50% 0%; }
+    #leg-fr { animation: leg-swing-b 0.3s ease-in-out infinite; transform-origin: 50% 0%; }
+    #leg-bl { animation: leg-swing-b 0.3s ease-in-out infinite; transform-origin: 50% 0%; }
+    #leg-br { animation: leg-swing-a 0.3s ease-in-out infinite; transform-origin: 50% 0%; }
+
+    @keyframes leg-swing-a {
+      0%, 100% { transform: rotate(-18deg); }
+      50%       { transform: rotate(18deg); }
+    }
+    @keyframes leg-swing-b {
+      0%, 100% { transform: rotate(18deg); }
+      50%       { transform: rotate(-18deg); }
+    }
+
+    /* Tail wag while walking */
+    #tail-walk {
+      animation: tail-wag 0.4s ease-in-out infinite;
+      transform-origin: 85% 40%;
+    }
+
+    @keyframes tail-wag {
+      0%, 100% { transform: rotate(-20deg); }
+      50%       { transform: rotate(20deg); }
+    }
+
+    /* ── Settled cat (inline, shown after walk) ── */
+    .cat-settled {
+      width: 130px;
+      height: auto;
+      filter: drop-shadow(0 0 32px rgba(255,107,107,0.35));
+      margin-bottom: 1.5rem;
+      opacity: 0;
+    }
+
+    .cat-settled.visible {
+      opacity: 1;
+      animation: idle-bob 3s ease-in-out infinite;
+    }
+
+    @keyframes idle-bob {
+      0%, 100% { transform: translateY(0); }
+      50%       { transform: translateY(-6px); }
+    }
+
+    /* Tail flick on settled cat */
+    #settled-tail {
+      transform-origin: 88% 55%;
+      animation: tail-flick 2.8s ease-in-out infinite;
+    }
+
+    @keyframes tail-flick {
+      0%, 70%, 100% { transform: rotate(0deg); }
+      80%            { transform: rotate(25deg); }
+      90%            { transform: rotate(-10deg); }
+    }
+
+    /* ── Content ── */
+    .badge {
+      display: inline-block;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 3px 10px;
+      border-radius: 20px;
+      text-transform: uppercase;
+      margin-bottom: 0.75rem;
+    }
+
+    h1 {
+      font-size: clamp(1.6rem, 5vw, 2.1rem);
+      font-weight: 700;
+      line-height: 1.15;
+      margin-bottom: 0.5rem;
+      color: var(--accent);
+    }
+
+    .subtitle {
+      font-size: 0.95rem;
+      color: var(--muted);
+      margin-bottom: 1.75rem;
+      line-height: 1.6;
+    }
+
+    .domain-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+      margin-bottom: 1.75rem;
+      text-align: left;
+    }
+
+    .domain-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .domain-value {
+      font-size: 0.95rem;
+      color: var(--accent);
+      word-break: break-all;
+      font-weight: 600;
+    }
+
+    .pill {
+      display: inline-block;
+      margin-top: 0.6rem;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 20px;
+      background: rgba(255,107,107,0.12);
+      color: var(--accent);
+      border: 1px solid rgba(255,107,107,0.25);
+    }
+
+    /* ── Buttons ── */
+    .actions { display: flex; flex-direction: column; gap: 0.75rem; }
+
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 0.85rem 1.5rem;
+      border-radius: var(--radius);
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+
+    .btn-safe {
+      background: var(--safe);
+      color: #0f1a10;
+    }
+    .btn-safe:hover { opacity: 0.9; }
+
+    /* Bypass button — locked state */
+    .btn-bypass {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.875rem;
+      position: relative;
+      overflow: hidden;
+      cursor: not-allowed;
+    }
+
+    /* Progress bar fills left-to-right over 5s */
+    .btn-bypass::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: rgba(255,107,107,0.08);
+      transform: scaleX(0);
+      transform-origin: left center;
+      transition: none;
+    }
+
+    .btn-bypass.counting::before {
+      transform: scaleX(1);
+      transition: transform 5s linear;
+    }
+
+    /* Unlocked state */
+    .btn-bypass.unlocked {
+      color: var(--text);
+      border-color: var(--muted);
+      cursor: pointer;
+    }
+
+    .btn-bypass.unlocked:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* ── Footer ── */
+    .footer {
+      margin-top: 1.75rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .footer span { color: var(--yellow); font-weight: 600; }
+
+    @media (prefers-reduced-motion: reduce) {
+      #walking-cat { animation: none; left: calc(50% - 60px); }
+      .cat-settled { animation: none !important; opacity: 1; }
+      #settled-tail, .cat-body-group, #leg-fl, #leg-fr, #leg-bl, #leg-br, #tail-walk { animation: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Walking cat — lives in a fixed overlay, animates in then disappears -->
+  <div id="cat-stage">
+    <svg id="walking-cat" viewBox="0 0 120 100" xmlns="http://www.w3.org/2000/svg">
+      <!-- Tail (wags while walking) -->
+      <g id="tail-walk">
+        <path d="M90,52 Q112,38 108,22 Q105,12 96,16" fill="none" stroke="#ff6b6b" stroke-width="5.5" stroke-linecap="round"/>
+      </g>
+      <!-- Main body group bobs up/down -->
+      <g class="cat-body-group">
+        <!-- Body -->
+        <ellipse cx="60" cy="62" rx="32" ry="22" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5"/>
+        <!-- Head -->
+        <circle cx="26" cy="46" r="22" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5"/>
+        <!-- Left ear -->
+        <polygon points="12,30 6,12 24,28" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2" stroke-linejoin="round"/>
+        <polygon points="14,29 10,17 22,28" fill="#ff6b6b" opacity="0.35"/>
+        <!-- Right ear -->
+        <polygon points="40,30 46,12 28,28" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2" stroke-linejoin="round"/>
+        <polygon points="38,29 42,17 30,28" fill="#ff6b6b" opacity="0.35"/>
+        <!-- Eyes -->
+        <ellipse cx="18" cy="44" rx="5" ry="5.5" fill="#ff6b6b" opacity="0.9"/>
+        <ellipse cx="34" cy="44" rx="5" ry="5.5" fill="#ff6b6b" opacity="0.9"/>
+        <ellipse cx="18" cy="45" rx="2" ry="4" fill="#0f0f13"/>
+        <ellipse cx="34" cy="45" rx="2" ry="4" fill="#0f0f13"/>
+        <!-- Nose -->
+        <polygon points="26,52 23,55 29,55" fill="#ff6b6b" opacity="0.7"/>
+        <!-- Whiskers -->
+        <line x1="4"  y1="51" x2="20" y2="53" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+        <line x1="4"  y1="55" x2="20" y2="55" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+        <line x1="48" y1="51" x2="32" y2="53" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+        <line x1="48" y1="55" x2="32" y2="55" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+        <!-- Legs (front left, front right, back left, back right) -->
+        <rect id="leg-fl" x="36" y="80" width="8" height="18" rx="4" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2"/>
+        <rect id="leg-fr" x="48" y="80" width="8" height="18" rx="4" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2"/>
+        <rect id="leg-bl" x="66" y="80" width="8" height="18" rx="4" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2"/>
+        <rect id="leg-br" x="78" y="80" width="8" height="18" rx="4" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2"/>
+      </g>
+    </svg>
+  </div>
+
+  <!-- Main page content — hidden until cat finishes walking -->
+  <div class="page" id="main-content">
+
+    <!-- Settled cat shown after walk-in -->
+    <svg class="cat-settled" id="settled-cat" viewBox="0 0 120 115" xmlns="http://www.w3.org/2000/svg">
+      <!-- Tail flicks lazily -->
+      <g id="settled-tail">
+        <path d="M30 95 Q8 82 12 62 Q16 50 28 56" fill="none" stroke="#ff6b6b" stroke-width="6" stroke-linecap="round"/>
+      </g>
+      <!-- Body -->
+      <ellipse cx="62" cy="92" rx="34" ry="22" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5"/>
+      <!-- Head -->
+      <circle cx="62" cy="58" r="26" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5"/>
+      <!-- Left ear -->
+      <polygon points="40,40 32,18 54,36" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="42,39 36,23 52,37" fill="#ff6b6b" opacity="0.35"/>
+      <!-- Right ear -->
+      <polygon points="84,40 92,18 70,36" fill="#1a1a22" stroke="#ff6b6b" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="82,39 88,23 72,37" fill="#ff6b6b" opacity="0.35"/>
+      <!-- Eyes — slightly narrowed, alert -->
+      <ellipse cx="51" cy="56" rx="6" ry="6" fill="#ff6b6b" opacity="0.9"/>
+      <ellipse cx="73" cy="56" rx="6" ry="6" fill="#ff6b6b" opacity="0.9"/>
+      <ellipse cx="51" cy="57" rx="2.5" ry="4.5" fill="#0f0f13"/>
+      <ellipse cx="73" cy="57" rx="2.5" ry="4.5" fill="#0f0f13"/>
+      <!-- Nose -->
+      <polygon points="62,66 59,70 65,70" fill="#ff6b6b" opacity="0.7"/>
+      <!-- Mouth -->
+      <path d="M59,70 Q56,74 54,73" fill="none" stroke="#ff6b6b" stroke-width="1.5" stroke-linecap="round" opacity="0.55"/>
+      <path d="M65,70 Q68,74 70,73" fill="none" stroke="#ff6b6b" stroke-width="1.5" stroke-linecap="round" opacity="0.55"/>
+      <!-- Whiskers -->
+      <line x1="36" y1="65" x2="54" y2="67" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+      <line x1="36" y1="69" x2="54" y2="69" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+      <line x1="88" y1="65" x2="70" y2="67" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+      <line x1="88" y1="69" x2="70" y2="69" stroke="#ff6b6b" stroke-width="1" opacity="0.45"/>
+      <!-- Warning on belly -->
+      <text x="62" y="98" text-anchor="middle" font-size="16" fill="#ff6b6b" opacity="0.75" font-family="system-ui">!</text>
+    </svg>
+
+    <div class="badge">Blocked</div>
+    <h1>Paws right there.</h1>
+    <p class="subtitle">
+      This site looks dangerous. KittyGuard caught it<br>before it could cause any trouble.
+    </p>
+
+    <div class="domain-card">
+      <div class="domain-label">Blocked URL</div>
+      <div class="domain-value" id="blocked-url">—</div>
+      <div id="reasons-container" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-safe" id="btn-back">
+        Take me somewhere safe
+      </button>
+      <button class="btn btn-bypass" id="btn-proceed" disabled>
+        I understand the risk — proceed anyway (<span id="countdown">5</span>s)
+      </button>
+    </div>
+
+    <p class="footer">
+      Protected by <span>KittyGuard</span> &mdash; keeping the internet purrfectly safe.
+    </p>
+  </div>
+
+  <script>
+    const WALK_DURATION_MS = 2100;
+
+    // ── Read params ─────────────────────────────────────────────────────────
+    const params     = new URLSearchParams(window.location.search);
+    const blockedUrl = params.get('blocked');
+    const rawReasons = params.get('reasons') || '';
+    const warnOnly   = params.get('warn') === '1';
+    const BYPASS_LOCK_SECS = warnOnly ? 3 : 5;
+
+    // Warn mode: softer tone, amber badge, shorter countdown
+    if (warnOnly) {
+      document.querySelector('h1').textContent      = 'Heads up — this looks suspicious.';
+      document.querySelector('.badge').textContent  = 'Warning';
+      document.querySelector('.badge').style.background = '#f0a500';
+      document.querySelector('.subtitle').innerHTML =
+        "KittyGuard flagged this site. It might be fine,<br>but take a look before proceeding.";
+    }
+
+    if (blockedUrl) {
+      document.getElementById('blocked-url').textContent = blockedUrl;
+      try { document.title = (warnOnly ? 'Warning' : 'Blocked') + ' — ' + new URL(blockedUrl).hostname; } catch {}
+    }
+
+    // Render reason pills dynamically
+    const reasons = rawReasons ? rawReasons.split('||').filter(Boolean) : ['On threat feed blocklist'];
+    const container = document.getElementById('reasons-container');
+    reasons.forEach(r => {
+      const pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.textContent = r;
+      container.appendChild(pill);
+    });
+
+    // ── Phase 1: Cat walks in ───────────────────────────────────────────────
+    // After the walk-in animation ends, we:
+    //   1. Fade out the walking cat overlay
+    //   2. Fade in the page content (with the settled idle cat)
+    //   3. Start the 5-second bypass countdown
+
+    const stage       = document.getElementById('cat-stage');
+    const walkingCat  = document.getElementById('walking-cat');
+    const mainContent = document.getElementById('main-content');
+    const settledCat  = document.getElementById('settled-cat');
+
+    setTimeout(() => {
+      // Fade the walking cat out
+      walkingCat.style.transition = 'opacity 0.4s ease';
+      walkingCat.style.opacity = '0';
+
+      // Reveal the page + settled cat
+      mainContent.classList.add('visible');
+      settledCat.classList.add('visible');
+
+      // Remove the stage from layout after it fades
+      setTimeout(() => { stage.style.display = 'none'; }, 450);
+
+      // Start the bypass countdown
+      startBypassCountdown();
+
+    }, WALK_DURATION_MS);
+
+    // ── Phase 2: Bypass countdown ───────────────────────────────────────────
+    function startBypassCountdown() {
+      const btn       = document.getElementById('btn-proceed');
+      const countEl   = document.getElementById('countdown');
+      let remaining   = BYPASS_LOCK_SECS;
+
+      // Trigger the CSS progress bar (scaleX 0 → 1 over 5s)
+      // rAF ensures the transition fires after the element is painted
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => { btn.classList.add('counting'); });
+      });
+
+      const tick = setInterval(() => {
+        remaining -= 1;
+        countEl.textContent = remaining;
+
+        if (remaining <= 0) {
+          clearInterval(tick);
+          unlock();
+        }
+      }, 1000);
+    }
+
+    function unlock() {
+      const btn = document.getElementById('btn-proceed');
+      btn.disabled = false;
+      btn.classList.remove('counting');
+      btn.classList.add('unlocked');
+      btn.innerHTML = 'I understand the risk — proceed anyway';
+    }
+
+    // ── Button handlers ─────────────────────────────────────────────────────
+    document.getElementById('btn-back').addEventListener('click', () => {
+      if (history.length > 1) {
+        history.back();
+      } else {
+        window.location.href = 'chrome://newtab';
+      }
+    });
+
+    document.getElementById('btn-proceed').addEventListener('click', () => {
+      if (!document.getElementById('btn-proceed').disabled && blockedUrl) {
+        const sep = blockedUrl.includes('?') ? '&' : '?';
+        window.location.href = blockedUrl + sep + 'kittyguard_bypass=1';
+      }
+    });
+  </script>
+</body>
+</html>

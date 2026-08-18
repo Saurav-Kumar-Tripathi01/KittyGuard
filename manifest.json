@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "KittyGuard",
+  "version": "0.1.0",
+  "description": "A fun, local-first security extension that protects you from malicious sites — with cats.",
+
+  "permissions": [
+    "webNavigation",
+    "storage",
+    "tabs",
+    "alarms"
+  ],
+
+  "host_permissions": [
+    "<all_urls>"
+  ],
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "KittyGuard"
+  },
+
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked.html"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
