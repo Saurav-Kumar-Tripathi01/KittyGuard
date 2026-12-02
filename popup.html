@@ -364,6 +364,48 @@
 
     .refresh-btn:hover { color: var(--safe); border-color: var(--safe); }
     .refresh-btn:disabled { opacity: 0.4; cursor: default; }
+
+    /* ── Feed health ── */
+    .feed-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 0;
+    }
+
+    .feed-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-right: 7px;
+    }
+
+    .feed-dot.ok      { background: var(--safe); }
+    .feed-dot.error   { background: var(--accent); }
+    .feed-dot.pending { background: var(--muted); }
+
+    .feed-name {
+      font-size: 11px;
+      color: var(--text);
+      flex: 1;
+    }
+
+    .feed-meta {
+      font-size: 10px;
+      color: var(--muted);
+      text-align: right;
+    }
+
+    .feed-error {
+      font-size: 10px;
+      color: var(--accent);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 200px;
+    }
   </style>
 </head>
 <body>
@@ -469,10 +511,18 @@
     </div>
   </div>
 
-  <!-- Footer -->
-  <div class="footer">
-    <span class="footer-text" id="last-updated">Blocklist: checking...</span>
-    <button class="refresh-btn" id="btn-refresh">Update now</button>
+  <!-- Feed health + footer -->
+  <div class="settings">
+    <div class="section-head" style="padding:8px 0 4px;">
+      <span class="section-title">Feed sources</span>
+      <button class="refresh-btn" id="btn-refresh" style="border:none;padding:0;font-size:11px;">Update now</button>
+    </div>
+    <div id="feed-health-list" style="display:flex;flex-direction:column;gap:4px;padding-bottom:8px;">
+      <!-- populated by JS -->
+    </div>
+    <div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border);">
+      <span class="footer-text" id="last-updated" style="font-size:10px;color:var(--muted);">Checking...</span>
+    </div>
   </div>
 
   <script>
@@ -493,6 +543,10 @@
       if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
       if (n >= 1000)    return (n / 1000).toFixed(0) + 'k';
       return String(n);
+    }
+
+    function truncate(str, max) {
+      return str.length > max ? str.slice(0, max) + '…' : str;
     }
 
     // ── Load and render stats ────────────────────────────────────────────────
@@ -528,7 +582,7 @@
       const data = await chrome.storage.local.get([
         'blockLog', 'blockCount', 'blocklist', 'lastUpdated',
         'settingBlocklist', 'settingHeuristics', 'settingWarnOnly',
-        'allowlist',
+        'allowlist', 'feedHealth', 'lastUpdateOk', 'lastUpdateAttempt',
       ]);
 
       const log      = data.blockLog  ?? [];
@@ -545,10 +599,46 @@
       // Last updated
       const updEl = document.getElementById('last-updated');
       if (data.lastUpdated) {
-        updEl.textContent = 'Updated ' + timeAgo(data.lastUpdated);
+        const okStr = data.lastUpdateOk === false ? ' (some feeds failed)' : '';
+        updEl.textContent = 'Updated ' + timeAgo(data.lastUpdated) + okStr;
+      } else if (data.lastUpdateAttempt) {
+        updEl.textContent = 'All feeds failed — using seed data';
+        updEl.style.color = 'var(--accent)';
       } else {
-        updEl.textContent = 'Blocklist: not yet updated';
+        updEl.textContent = 'Not yet updated';
       }
+
+      // Feed health panel
+      const FEED_NAMES = {
+        urlhaus:   'URLhaus',
+        phishtank: 'PhishTank',
+        openphish: 'OpenPhish',
+        feodo:     'Feodo (abuse.ch)',
+      };
+      const health  = data.feedHealth ?? {};
+      const feedEl  = document.getElementById('feed-health-list');
+      feedEl.innerHTML = '';
+
+      Object.entries(FEED_NAMES).forEach(([id, name]) => {
+        const h    = health[id];
+        const row  = document.createElement('div');
+        row.className = 'feed-row';
+
+        const status = h?.status ?? 'pending';
+        const count  = h?.count  ?? '—';
+        const meta   = h?.lastSuccess ? timeAgo(h.lastSuccess) : 'never';
+        const errMsg = h?.error ? truncate(h.error, 40) : '';
+
+        row.innerHTML = `
+          <div class="feed-dot ${status}"></div>
+          <div class="feed-name">${name}</div>
+          <div>
+            <div class="feed-meta">${status === 'ok' ? `${formatCount(count)} · ${meta}` : status === 'error' ? 'failed' : 'pending'}</div>
+            ${errMsg ? `<div class="feed-error" title="${h.error}">${errMsg}</div>` : ''}
+          </div>`;
+
+        feedEl.appendChild(row);
+      });
 
       // Log entries
       const listEl = document.getElementById('log-list');
@@ -634,14 +724,27 @@
     // Sends a message to background.js asking it to trigger an update now.
 
     document.getElementById('btn-refresh').addEventListener('click', async (e) => {
-      e.target.disabled = true;
+      e.target.disabled    = true;
       e.target.textContent = 'Updating...';
-      await chrome.runtime.sendMessage({ type: 'FORCE_UPDATE' });
-      setTimeout(() => {
-        e.target.disabled = false;
+      chrome.runtime.sendMessage({ type: 'FORCE_UPDATE' });
+
+      // Re-enable after 20s max in case UPDATE_COMPLETE never arrives
+      const fallback = setTimeout(() => {
+        e.target.disabled    = false;
         e.target.textContent = 'Update now';
         render();
-      }, 3000);
+      }, 20000);
+
+      // Listen for the update to finish — re-render immediately when it does
+      chrome.runtime.onMessage.addListener(function handler(msg) {
+        if (msg.type === 'UPDATE_COMPLETE') {
+          clearTimeout(fallback);
+          e.target.disabled    = false;
+          e.target.textContent = 'Update now';
+          render();
+          chrome.runtime.onMessage.removeListener(handler);
+        }
+      });
     });
 
     // Initial render

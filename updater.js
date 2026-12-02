@@ -1,85 +1,74 @@
 // KittyGuard — updater.js
-// Fetches free, open-source threat intel feeds and merges them into
-// the local blocklist in chrome.storage. No API keys. No accounts. No cost.
+// Fetches free open-source threat feeds and merges them into chrome.storage.
 //
-// Called from background.js in two situations:
-//   1. On extension install (first run)
-//   2. Every 6 hours via a chrome.alarms schedule
+// Improvements over v1:
+//   - Per-feed health tracking (last success, fail count, status)
+//   - Retry with exponential backoff on failure
+//   - CORS detection with a clear explanation in the logs
+//   - Fetch timeout so a hanging request doesn't block the whole update
+//   - Never wipes existing data if all feeds fail
+//   - Popup can read feedHealth from storage to show per-feed status
 
-// ─── Feed definitions ────────────────────────────────────────────────────────
-// Each feed has a URL, a format, and a parser function that returns
-// an array of hostnames. Adding a new feed = adding one entry here.
+// ─── Feed definitions ─────────────────────────────────────────────────────────
 
 const FEEDS = [
   {
-    name: "URLhaus (abuse.ch)",
-    // Plain text list — one URL per line, lines starting with # are comments
-    url: "https://urlhaus.abuse.ch/downloads/text/",
-    format: "text",
-    parse: (text) => {
-      return text
-        .split("\n")
-        .filter(line => line && !line.startsWith("#"))
-        .map(line => extractHostname(line.trim()))
-        .filter(Boolean);
-    }
+    id:   "urlhaus",
+    name: "URLhaus",
+    url:  "https://urlhaus.abuse.ch/downloads/text/",
+    parse: (text) => text
+      .split("\n")
+      .filter(l => l && !l.startsWith("#"))
+      .map(l => extractHostname(l.trim()))
+      .filter(Boolean),
   },
   {
+    id:   "phishtank",
     name: "PhishTank",
-    // CSV format — column 2 (index 1) is the phishing URL
-    // Note: PhishTank offers a JSON API but requires a free API key.
-    // This CSV endpoint is fully open with no key required.
-    url: "https://data.phishtank.com/data/online-valid.csv",
-    format: "text",
-    parse: (text) => {
-      const lines = text.split("\n").slice(1); // skip header row
-      return lines
-        .map(line => {
-          const cols = line.split(",");
-          // URL is the second column, may be quoted
-          const raw = cols[1] ? cols[1].replace(/"/g, "").trim() : null;
-          return raw ? extractHostname(raw) : null;
-        })
-        .filter(Boolean);
-    }
+    url:  "https://data.phishtank.com/data/online-valid.csv",
+    parse: (text) => text
+      .split("\n")
+      .slice(1)
+      .map(line => {
+        const cols = line.split(",");
+        const raw  = cols[1] ? cols[1].replace(/"/g, "").trim() : null;
+        return raw ? extractHostname(raw) : null;
+      })
+      .filter(Boolean),
   },
   {
+    id:   "openphish",
     name: "OpenPhish",
-    // Plain text list — one phishing URL per line
-    url: "https://openphish.com/feed.txt",
-    format: "text",
-    parse: (text) => {
-      return text
-        .split("\n")
-        .filter(line => line && line.startsWith("http"))
-        .map(line => extractHostname(line.trim()))
-        .filter(Boolean);
-    }
+    url:  "https://openphish.com/feed.txt",
+    parse: (text) => text
+      .split("\n")
+      .filter(l => l && l.startsWith("http"))
+      .map(l => extractHostname(l.trim()))
+      .filter(Boolean),
   },
   {
-    name: "abuse.ch botnet C2",
-    // Plain text — one domain/IP per line, # = comment
-    url: "https://feodotracker.abuse.ch/downloads/domainblocklist.txt",
-    format: "text",
-    parse: (text) => {
-      return text
-        .split("\n")
-        .filter(line => line && !line.startsWith("#"))
-        .map(line => line.trim().toLowerCase())
-        .filter(line => line.length > 0);
-    }
-  }
+    id:   "feodo",
+    name: "Feodo (abuse.ch)",
+    url:  "https://feodotracker.abuse.ch/downloads/domainblocklist.txt",
+    parse: (text) => text
+      .split("\n")
+      .filter(l => l && !l.startsWith("#"))
+      .map(l => l.trim().toLowerCase())
+      .filter(Boolean),
+  },
 ];
 
-// How often to refresh (in minutes). 6 hours is a good balance —
-// frequent enough to catch new threats, not so frequent it drains battery.
-const UPDATE_INTERVAL_MINUTES = 360;
+// ─── Config ───────────────────────────────────────────────────────────────────
 
-// ─── Hostname extraction ─────────────────────────────────────────────────────
+const UPDATE_INTERVAL_MINUTES = 360;   // 6 hours
+const FETCH_TIMEOUT_MS        = 15000; // 15s per feed — after this we give up
+const MAX_RETRIES             = 2;     // retry a failed feed up to 2 times
+const RETRY_DELAY_MS          = 3000;  // wait 3s before first retry (doubles each time)
+
+// ─── Hostname helper ──────────────────────────────────────────────────────────
 
 function extractHostname(url) {
   try {
-    // Handle bare domains (no protocol) by adding https:// first
     const withProto = url.startsWith("http") ? url : "https://" + url;
     return new URL(withProto).hostname.toLowerCase();
   } catch {
@@ -87,85 +76,174 @@ function extractHostname(url) {
   }
 }
 
-// ─── Core update logic ───────────────────────────────────────────────────────
+// ─── Fetch with timeout ───────────────────────────────────────────────────────
+// fetch() alone will hang indefinitely if the server is unresponsive.
+// We race it against an AbortController that fires after FETCH_TIMEOUT_MS.
 
-async function updateBlocklist() {
+async function fetchWithTimeout(url) {
+  const controller = new AbortController();
+  const timer      = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    return await response.text();
+  } catch (err) {
+    clearTimeout(timer);
+
+    // Give a specific, actionable error message for the two most common failures
+    if (err.name === "AbortError") {
+      throw new Error(`Timeout after ${FETCH_TIMEOUT_MS / 1000}s — server unresponsive`);
+    }
+
+    // CORS errors present as a generic TypeError with no useful message.
+    // Detect them by checking the error type and that the URL is cross-origin.
+    if (err instanceof TypeError && err.message.toLowerCase().includes("failed to fetch")) {
+      throw new Error(
+        `CORS blocked — the feed server doesn't allow browser extension requests. ` +
+        `The existing blocklist data is still active.`
+      );
+    }
+
+    throw err;
+  }
+}
+
+// ─── Fetch with retry ─────────────────────────────────────────────────────────
+// Retries on network errors with exponential backoff.
+// Does NOT retry on CORS errors — those won't resolve on retry.
+
+async function fetchWithRetry(feed) {
+  let lastError;
+  let delay = RETRY_DELAY_MS;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      if (attempt > 0) {
+        console.log(`[KittyGuard] ${feed.name}: retry ${attempt}/${MAX_RETRIES}...`);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay *= 2; // exponential backoff: 3s → 6s
+      }
+
+      const text    = await fetchWithTimeout(feed.url);
+      const domains = feed.parse(text);
+
+      return { ok: true, domains, count: domains.length };
+
+    } catch (err) {
+      lastError = err;
+
+      // Don't retry CORS errors — they won't get better
+      if (err.message.startsWith("CORS blocked")) break;
+    }
+  }
+
+  return { ok: false, error: lastError.message };
+}
+
+// ─── Health tracking ──────────────────────────────────────────────────────────
+// Writes per-feed status to chrome.storage so the popup can read it.
+// Structure: { urlhaus: { status, lastSuccess, lastAttempt, failCount, count } }
+
+async function updateFeedHealth(id, update) {
+  const result = await chrome.storage.local.get("feedHealth");
+  const health = result.feedHealth ?? {};
+  health[id]   = { ...(health[id] ?? {}), ...update, lastAttempt: Date.now() };
+  await chrome.storage.local.set({ feedHealth: health });
+}
+
+// ─── Core update ──────────────────────────────────────────────────────────────
+
+export async function updateBlocklist() {
   console.log("[KittyGuard] Starting blocklist update...");
 
-  const results = await Promise.allSettled(
-    FEEDS.map(feed => fetchFeed(feed))
-  );
+  // Fetch all feeds in parallel, each with its own retry logic
+  const results = await Promise.all(FEEDS.map(async feed => {
+    const result = await fetchWithRetry(feed);
 
-  // Collect all hostnames from successful fetches
-  const allDomains = new Set();
-
-  results.forEach((result, i) => {
-    if (result.status === "fulfilled") {
-      const domains = result.value;
-      domains.forEach(d => allDomains.add(d));
-      console.log(`[KittyGuard] ${FEEDS[i].name}: ${domains.length} domains`);
+    // Track health regardless of outcome
+    if (result.ok) {
+      console.log(`[KittyGuard] ${feed.name}: ${result.count} domains`);
+      await updateFeedHealth(feed.id, {
+        status:      "ok",
+        lastSuccess: Date.now(),
+        count:       result.count,
+        failCount:   0,
+        error:       null,
+      });
     } else {
-      // One feed failing shouldn't break the whole update.
-      // Log it and move on — the old data stays in storage.
-      console.warn(`[KittyGuard] ${FEEDS[i].name} failed:`, result.reason);
+      console.warn(`[KittyGuard] ${feed.name} failed: ${result.error}`);
+      const existing = (await chrome.storage.local.get("feedHealth")).feedHealth ?? {};
+      const prev     = existing[feed.id] ?? {};
+      await updateFeedHealth(feed.id, {
+        status:    "error",
+        failCount: (prev.failCount ?? 0) + 1,
+        error:     result.error,
+      });
     }
+
+    return result;
+  }));
+
+  // Merge all successful results into one Set
+  const allDomains = new Set();
+  results.forEach(r => {
+    if (r.ok) r.domains.forEach(d => allDomains.add(d));
   });
 
+  const successCount = results.filter(r => r.ok).length;
+  const failCount    = results.filter(r => !r.ok).length;
+
   if (allDomains.size === 0) {
-    console.warn("[KittyGuard] Update produced 0 domains — keeping existing list");
+    // Every feed failed — keep existing list, don't wipe it
+    console.warn(
+      `[KittyGuard] All ${failCount} feeds failed — ` +
+      `existing blocklist preserved. ` +
+      `This is usually a CORS issue; the extension's local data is still active.`
+    );
+    await chrome.storage.local.set({ lastUpdateAttempt: Date.now(), lastUpdateOk: false });
+    chrome.runtime.sendMessage({ type: "UPDATE_COMPLETE", ok: false, successCount: 0, failCount });
     return;
   }
 
-  // Persist to storage as an array (Sets aren't JSON-serialisable)
+  // Write the merged list
   const domainArray = Array.from(allDomains);
   await chrome.storage.local.set({
-    blocklist: domainArray,
-    lastUpdated: Date.now()
+    blocklist:          domainArray,
+    lastUpdated:        Date.now(),
+    lastUpdateOk:       true,
+    lastUpdateAttempt:  Date.now(),
   });
 
-  console.log(`[KittyGuard] Blocklist updated: ${domainArray.length} total domains`);
+  console.log(
+    `[KittyGuard] Blocklist updated: ${domainArray.length} domains ` +
+    `(${successCount} feeds ok, ${failCount} failed)`
+  );
 
-  // Notify background.js to reload its in-memory Set
+  // Tell background.js to reload its in-memory Set
   chrome.runtime.sendMessage({ type: "BLOCKLIST_UPDATED" });
+  chrome.runtime.sendMessage({ type: "UPDATE_COMPLETE", ok: true, successCount, failCount });
 }
 
-async function fetchFeed(feed) {
-  const response = await fetch(feed.url);
-
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} from ${feed.url}`);
-  }
-
-  const text = await response.text();
-  return feed.parse(text);
-}
-
-// ─── Alarm scheduling ────────────────────────────────────────────────────────
-// chrome.alarms wakes the service worker on a schedule even when the
-// browser is idle. Without this, the service worker would only run when
-// the user is actively navigating — feeds would never refresh.
+// ─── Alarm scheduling ─────────────────────────────────────────────────────────
 
 export function scheduleUpdates() {
-  // Create the alarm if it doesn't already exist.
-  // 'create' is idempotent when the alarm name already exists,
-  // so calling this on every startup is safe.
   chrome.alarms.get("kittyguard-update", (existing) => {
     if (!existing) {
       chrome.alarms.create("kittyguard-update", {
-        delayInMinutes: 1,                  // first run: 1 min after install
-        periodInMinutes: UPDATE_INTERVAL_MINUTES
+        delayInMinutes:  1,
+        periodInMinutes: UPDATE_INTERVAL_MINUTES,
       });
       console.log("[KittyGuard] Update alarm scheduled");
     }
   });
 }
 
-// Listen for the alarm firing
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "kittyguard-update") {
-    updateBlocklist();
-  }
+  if (alarm.name === "kittyguard-update") updateBlocklist();
 });
-
-// Also export for direct call on first install
-export { updateBlocklist };
