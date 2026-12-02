@@ -123,6 +123,95 @@
     .stat-value.yellow { color: var(--warn); }
     .stat-value.green  { color: var(--safe); }
 
+    /* ── Risk breakdown panel ── */
+    .risk-panel {
+      margin: 0;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      max-height: 0;
+      transition: max-height 0.3s ease, padding 0.3s ease;
+    }
+
+    .risk-panel.visible {
+      max-height: 400px;
+      padding-bottom: 4px;
+    }
+
+    .risk-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px 6px;
+    }
+
+    .risk-title {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .risk-score-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 20px;
+    }
+
+    .risk-score-badge.safe    { background: rgba(107,203,119,0.15); color: var(--safe); }
+    .risk-score-badge.warn    { background: rgba(240,165,0,0.15);   color: var(--warn); }
+    .risk-score-badge.blocked { background: rgba(255,107,107,0.15); color: var(--accent); }
+    .risk-score-badge.trusted { background: rgba(29,158,117,0.15);  color: #1d9e75; }
+
+    .risk-checks {
+      padding: 0 16px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .risk-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .check-icon {
+      font-size: 11px;
+      width: 16px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .check-name {
+      font-size: 11px;
+      color: var(--text);
+      flex: 1;
+      line-height: 1.3;
+    }
+
+    .check-name.muted { color: var(--muted); }
+
+    .check-score {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+
+    .check-score.hit  { background: rgba(255,107,107,0.12); color: var(--accent); }
+    .check-score.pass { background: rgba(107,203,119,0.10); color: var(--safe); }
+    .check-score.info { background: rgba(136,136,152,0.12); color: var(--muted); }
+
+    .risk-source-tag {
+      font-size: 10px;
+      color: var(--muted);
+      padding: 4px 16px 2px;
+      font-style: italic;
+    }
+
     /* ── Section headers ── */
     .section-head {
       display: flex;
@@ -449,6 +538,16 @@
     </div>
   </div>
 
+  <!-- Risk breakdown for current tab -->
+  <div class="risk-panel" id="risk-panel">
+    <div class="risk-header">
+      <span class="risk-title">Current tab analysis</span>
+      <span class="risk-score-badge" id="risk-score-badge">—</span>
+    </div>
+    <div class="risk-checks" id="risk-checks"></div>
+    <div class="risk-source-tag" id="risk-source-tag"></div>
+  </div>
+
   <!-- Recent blocks -->
   <div class="section-head">
     <span class="section-title">Recent activity</span>
@@ -576,6 +675,92 @@
       "♥": { label: "Trusted", cls: "trusted" },
       "":   { label: "Active",  cls: "idle"    },
     };
+
+    // ── Risk breakdown ───────────────────────────────────────────────────────
+
+    const STATE_LABELS = {
+      safe:     { label: "All clear",  cls: "safe"    },
+      warned:   { label: "Suspicious", cls: "warn"    },
+      blocked:  { label: "Blocked",    cls: "blocked" },
+      trusted:  { label: "Trusted",    cls: "trusted" },
+      bypassed: { label: "Bypassed",   cls: "warn"    },
+    };
+
+    async function renderRiskBreakdown() {
+      const panel      = document.getElementById('risk-panel');
+      const checksEl   = document.getElementById('risk-checks');
+      const badgeEl    = document.getElementById('risk-score-badge');
+      const sourceEl   = document.getElementById('risk-source-tag');
+
+      let analysis = null;
+      try {
+        const response = await chrome.runtime.sendMessage({ type: 'GET_TAB_ANALYSIS' });
+        analysis = response?.analysis ?? null;
+      } catch { return; }
+
+      // No data yet — tab hasn't been checked (new tab, extension page etc.)
+      if (!analysis) {
+        panel.classList.remove('visible');
+        return;
+      }
+
+      panel.classList.add('visible');
+
+      // Score badge
+      const stateInfo    = STATE_LABELS[analysis.state] ?? STATE_LABELS.safe;
+      badgeEl.textContent = analysis.score > 0
+        ? `${stateInfo.label} · ${analysis.score} pts`
+        : stateInfo.label;
+      badgeEl.className  = 'risk-score-badge ' + stateInfo.cls;
+
+      // Source tag (content scan vs URL check)
+      sourceEl.textContent = analysis.source === 'content'
+        ? 'Detected by DOM content scanner'
+        : analysis.state === 'trusted'
+          ? `You trusted this site`
+          : '';
+
+      // Checks list
+      checksEl.innerHTML = '';
+
+      if (!analysis.checks || analysis.checks.length === 0) {
+        // Trusted / bypassed — no checks ran
+        const div = document.createElement('div');
+        div.className = 'risk-check';
+        div.innerHTML = `
+          <span class="check-icon">ℹ</span>
+          <span class="check-name muted">${
+            analysis.state === 'trusted'
+              ? 'Site is on your allowlist — all checks skipped'
+              : 'Site was bypassed — checks skipped'
+          }</span>`;
+        checksEl.appendChild(div);
+        return;
+      }
+
+      analysis.checks.forEach(check => {
+        // Skip summary lines that just restate the total — popup shows those in the badge
+        if (check.name === "Heuristic total score") return;
+        if (check.name === "DOM content scan total") return;
+
+        const div       = document.createElement('div');
+        div.className   = 'risk-check';
+
+        const icon      = check.hit  ? '⚠' : '✓';
+        const scoreText = typeof check.score === 'number'
+          ? (check.score > 0 ? `+${check.score}` : '0')
+          : '—';
+        const scoreCls  = check.hit  ? 'hit' : 'pass';
+        const nameCls   = check.hit  ? ''    : 'muted';
+
+        div.innerHTML = `
+          <span class="check-icon">${icon}</span>
+          <span class="check-name ${nameCls}">${check.name}</span>
+          <span class="check-score ${scoreCls}">${scoreText}</span>`;
+
+        checksEl.appendChild(div);
+      });
+    }
 
     async function updateStatusPill() {
       try {
@@ -768,6 +953,7 @@
     // Initial render
     render();
     updateStatusPill();
+    renderRiskBreakdown();
   </script>
 </body>
 </html>

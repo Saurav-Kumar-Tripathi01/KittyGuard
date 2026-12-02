@@ -105,7 +105,8 @@ function isAllowed(hostname) {
 // States:  idle | safe | warn | blocked | trusted
 // Badge:   (empty) | ✓ green | ! amber | ✗ red | ♥ teal
 
-const TAB_STATES = {}; // tabId → state string
+const TAB_STATES   = {}; // tabId → state string
+const TAB_ANALYSIS = {}; // tabId → full analysis object for the risk breakdown panel
 
 const BADGE_CONFIG = {
   idle:    { text: "",  color: "#555566" },
@@ -136,9 +137,10 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   setBadge(tabId, state);
 });
 
-// Clean up state when a tab is closed — prevents the map from growing forever
+// Clean up state when a tab is closed — prevents the maps from growing forever
 chrome.tabs.onRemoved.addListener((tabId) => {
   delete TAB_STATES[tabId];
+  delete TAB_ANALYSIS[tabId];
 });
 
 // When a tab starts loading, reset it to idle immediately.
@@ -202,13 +204,15 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
 
   // Skip if the user clicked "proceed anyway" on the block page
   if (details.url.includes("kittyguard_bypass=1")) {
-    setBadge(details.tabId, "warn"); // bypassed — still amber, not safe
+    setBadge(details.tabId, "warn");
+    TAB_ANALYSIS[details.tabId] = { state: "bypassed", hostname, checks: [] };
     return;
   }
 
   // Trusted domain — show the heart badge and skip all checks
   if (isAllowed(hostname)) {
     setBadge(details.tabId, "trusted");
+    TAB_ANALYSIS[details.tabId] = { state: "trusted", hostname, checks: [] };
     return;
   }
 
@@ -220,20 +224,38 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   const useHeuristics = settings.settingHeuristics ?? true;
   const warnOnlyMode  = settings.settingWarnOnly   ?? false;
 
-  if (useBlocklist && isBlocked(hostname)) {
-    console.warn(`[KittyGuard] Blocklist hit: ${hostname}`);
-    setBadge(details.tabId, "blocked");
-    redirectToBlockPage(details.tabId, details.url, ["On threat feed blocklist"], warnOnlyMode);
-    return;
+  // Build a checks array — one entry per check run, so popup can show breakdown
+  const checks = [];
+
+  if (useBlocklist) {
+    const hit = isBlocked(hostname);
+    checks.push({ name: "Threat feed blocklist", score: hit ? 100 : 0, hit });
+    if (hit) {
+      setBadge(details.tabId, "blocked");
+      TAB_ANALYSIS[details.tabId] = { state: "blocked", hostname, score: 100, checks };
+      redirectToBlockPage(details.tabId, details.url, ["On threat feed blocklist"], warnOnlyMode);
+      return;
+    }
   }
 
   if (useHeuristics) {
-    const analysis = analyseHostname(hostname);
-    const effectiveVerdict = warnOnlyMode && analysis.verdict === "block" ? "warn" : analysis.verdict;
+    const analysis          = analyseHostname(hostname);
+    const effectiveVerdict  = warnOnlyMode && analysis.verdict === "block" ? "warn" : analysis.verdict;
+
+    // Add individual heuristic findings to the checks array
+    analysis.reasons.forEach(reason => {
+      checks.push({ name: reason, score: "partial", hit: true });
+    });
+    checks.push({
+      name:  "Heuristic total score",
+      score: analysis.score,
+      hit:   analysis.verdict !== "allow",
+    });
 
     if (effectiveVerdict === "block") {
       console.warn(`[KittyGuard] Heuristic block: ${hostname} (score ${analysis.score})`);
       setBadge(details.tabId, "blocked");
+      TAB_ANALYSIS[details.tabId] = { state: "blocked", hostname, score: analysis.score, checks };
       redirectToBlockPage(details.tabId, details.url, analysis.reasons, false);
       return;
     }
@@ -241,13 +263,18 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
     if (effectiveVerdict === "warn") {
       console.info(`[KittyGuard] Heuristic warn: ${hostname} (score ${analysis.score})`);
       setBadge(details.tabId, "warn");
+      TAB_ANALYSIS[details.tabId] = { state: "warned", hostname, score: analysis.score, checks };
       redirectToBlockPage(details.tabId, details.url, analysis.reasons, true);
       return;
     }
+
+    // Passed heuristics — record the clean score too
+    checks.push({ name: "All heuristic checks passed", score: 0, hit: false });
   }
 
   // Passed all checks — safe
   setBadge(details.tabId, "safe");
+  TAB_ANALYSIS[details.tabId] = { state: "safe", hostname, score: 0, checks };
 });
 
 // ─── Startup ────────────────────────────────────────────────────────────────
@@ -286,10 +313,14 @@ async function handleContentScanResult({ hostname, url, score, reasons }) {
   const { settingWarnOnly } = await chrome.storage.local.get("settingWarnOnly");
   const warnOnly = settingWarnOnly ?? false;
 
+  const contentChecks = reasons.map(r => ({ name: r, score: "partial", hit: true }));
+  contentChecks.push({ name: "DOM content scan total", score, hit: true });
+
   if (score >= CONTENT_BLOCK_SCORE && !warnOnly) {
     console.warn(`[KittyGuard] Content scan block: ${hostname} (score ${score})`);
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab && extractHostname(tab.url) === hostname) {
+      TAB_ANALYSIS[tab.id] = { state: "blocked", hostname, score, checks: contentChecks, source: "content" };
       setBadge(tab.id, "blocked");
       recordBlock(url, reasons, false, "content");
       redirectToBlockPage(tab.id, url, reasons, false);
@@ -298,6 +329,7 @@ async function handleContentScanResult({ hostname, url, score, reasons }) {
     console.info(`[KittyGuard] Content scan warn: ${hostname} (score ${score})`);
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab && extractHostname(tab.url) === hostname) {
+      TAB_ANALYSIS[tab.id] = { state: "warned", hostname, score, checks: contentChecks, source: "content" };
       setBadge(tab.id, "warn");
       recordBlock(url, reasons, true, "content");
       redirectToBlockPage(tab.id, url, reasons, true);
@@ -318,6 +350,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "CONTENT_SCAN_RESULT") {
     handleContentScanResult(msg); // async — fire and forget
     return;
+  }
+
+  // Sent from popup.js to get the current tab's risk breakdown
+  if (msg.type === "GET_TAB_ANALYSIS") {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      const analysis = tab ? (TAB_ANALYSIS[tab.id] ?? null) : null;
+      sendResponse({ analysis });
+    });
+    return true; // keep channel open for async response
   }
 
   // Sent from blocked.html when user clicks "Trust this site"
