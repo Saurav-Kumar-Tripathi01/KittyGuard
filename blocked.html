@@ -230,6 +230,19 @@
     }
     .btn-safe:hover { opacity: 0.9; }
 
+    /* Trust button */
+    .btn-trust {
+      background: transparent;
+      border: 1px solid rgba(107, 203, 119, 0.4);
+      color: var(--safe);
+      font-size: 0.875rem;
+    }
+
+    .btn-trust:hover {
+      background: rgba(107, 203, 119, 0.08);
+      border-color: var(--safe);
+    }
+
     /* Bypass button — locked state */
     .btn-bypass {
       background: transparent;
@@ -381,6 +394,9 @@
       <button class="btn btn-safe" id="btn-back">
         Take me somewhere safe
       </button>
+      <button class="btn btn-trust" id="btn-trust">
+        ✓ Trust this site — always allow
+      </button>
       <button class="btn btn-bypass" id="btn-proceed" disabled>
         I understand the risk — proceed anyway (<span id="countdown">5</span>s)
       </button>
@@ -497,6 +513,27 @@
       if (!document.getElementById('btn-proceed').disabled && blockedUrl) {
         const sep = blockedUrl.includes('?') ? '&' : '?';
         window.location.href = blockedUrl + sep + 'kittyguard_bypass=1';
+      }
+    });
+
+    // ── Trust this site ──────────────────────────────────────────────────────
+    // Sends the domain to background.js to add to the allowlist,
+    // then immediately navigates to the blocked URL — no more warnings ever.
+    document.getElementById('btn-trust').addEventListener('click', async () => {
+      if (!blockedUrl) return;
+
+      const btn = document.getElementById('btn-trust');
+      btn.disabled = true;
+      btn.textContent = 'Trusting...';
+
+      try {
+        const hostname = new URL(blockedUrl).hostname;
+        await chrome.runtime.sendMessage({ type: 'TRUST_DOMAIN', hostname });
+        // Navigate straight to the site — it's now on the allowlist
+        window.location.href = blockedUrl;
+      } catch {
+        btn.disabled = false;
+        btn.textContent = '✓ Trust this site — always allow';
       }
     });
   </script>

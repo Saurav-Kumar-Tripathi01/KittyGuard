@@ -68,6 +68,85 @@ function isBlocked(hostname) {
   return false;
 }
 
+// ─── Allowlist cache ─────────────────────────────────────────────────────────
+// User-trusted domains. Stored in chrome.storage, mirrored in memory as a Set.
+// Any domain here skips ALL checks — blocklist and heuristics.
+
+let allowedDomains = new Set();
+
+async function loadAllowlist() {
+  const result = await chrome.storage.local.get("allowlist");
+  allowedDomains = new Set(result.allowlist ?? []);
+  console.log(`[KittyGuard] Allowlist loaded: ${allowedDomains.size} domains`);
+}
+
+async function addToAllowlist(hostname) {
+  allowedDomains.add(hostname);
+  await chrome.storage.local.set({ allowlist: Array.from(allowedDomains) });
+  console.log(`[KittyGuard] Trusted: ${hostname}`);
+}
+
+async function removeFromAllowlist(hostname) {
+  allowedDomains.delete(hostname);
+  await chrome.storage.local.set({ allowlist: Array.from(allowedDomains) });
+  console.log(`[KittyGuard] Untrusted: ${hostname}`);
+}
+
+function isAllowed(hostname) {
+  if (!hostname) return false;
+  // Exact match — we trust the specific domain the user approved
+  return allowedDomains.has(hostname);
+}
+
+// ─── Badge system ────────────────────────────────────────────────────────────
+// Keeps a small state record per tab so the toolbar badge stays accurate
+// as the user switches between tabs.
+//
+// States:  idle | safe | warn | blocked | trusted
+// Badge:   (empty) | ✓ green | ! amber | ✗ red | ♥ teal
+
+const TAB_STATES = {}; // tabId → state string
+
+const BADGE_CONFIG = {
+  idle:    { text: "",  color: "#555566" },
+  safe:    { text: "✓", color: "#6bcb77" },
+  warn:    { text: "!",  color: "#f0a500" },
+  blocked: { text: "✗", color: "#ff6b6b" },
+  trusted: { text: "♥", color: "#1d9e75" },
+};
+
+function setBadge(tabId, state) {
+  TAB_STATES[tabId] = state;
+  const cfg = BADGE_CONFIG[state] ?? BADGE_CONFIG.idle;
+
+  chrome.action.setBadgeText(
+    { text: cfg.text, tabId },
+    () => { if (chrome.runtime.lastError) {} } // suppress errors for closed tabs
+  );
+  chrome.action.setBadgeBackgroundColor(
+    { color: cfg.color, tabId },
+    () => { if (chrome.runtime.lastError) {} }
+  );
+}
+
+// When the user switches to a different tab, re-apply that tab's stored state.
+// Without this, the badge would show the last-navigated tab's state globally.
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  const state = TAB_STATES[tabId] ?? "idle";
+  setBadge(tabId, state);
+});
+
+// Clean up state when a tab is closed — prevents the map from growing forever
+chrome.tabs.onRemoved.addListener((tabId) => {
+  delete TAB_STATES[tabId];
+});
+
+// When a tab starts loading, reset it to idle immediately.
+// This prevents a stale "safe" badge from briefly showing on a dangerous page.
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  if (details.frameId === 0) setBadge(details.tabId, "idle");
+});
+
 // ─── Stats logging ───────────────────────────────────────────────────────────
 // Every block gets appended to a small log in chrome.storage.
 // The popup reads this to show recent activity and a total count.
@@ -108,8 +187,10 @@ function redirectToBlockPage(tabId, blockedUrl, reasons = [], warnOnly = false) 
 }
 
 // ─── Navigation listener ────────────────────────────────────────────────────
+// Note: the badge-reset onBeforeNavigate listener above fires first (synchronous)
+// then this async one runs the full security check.
 
-chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
+chrome.webNavigation.onCommitted.addListener(async (details) => {
   // Only check main frame navigations (not iframes, scripts, images etc.)
   if (details.frameId !== 0) return;
 
@@ -119,7 +200,16 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   if (!hostname || details.url.startsWith("chrome")) return;
 
   // Skip if the user clicked "proceed anyway" on the block page
-  if (details.url.includes("kittyguard_bypass=1")) return;
+  if (details.url.includes("kittyguard_bypass=1")) {
+    setBadge(details.tabId, "warn"); // bypassed — still amber, not safe
+    return;
+  }
+
+  // Trusted domain — show the heart badge and skip all checks
+  if (isAllowed(hostname)) {
+    setBadge(details.tabId, "trusted");
+    return;
+  }
 
   // Read user settings — respect toggles set in the popup
   const settings = await chrome.storage.local.get([
@@ -131,6 +221,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
   if (useBlocklist && isBlocked(hostname)) {
     console.warn(`[KittyGuard] Blocklist hit: ${hostname}`);
+    setBadge(details.tabId, "blocked");
     redirectToBlockPage(details.tabId, details.url, ["On threat feed blocklist"], warnOnlyMode);
     return;
   }
@@ -141,12 +232,21 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
     if (effectiveVerdict === "block") {
       console.warn(`[KittyGuard] Heuristic block: ${hostname} (score ${analysis.score})`);
+      setBadge(details.tabId, "blocked");
       redirectToBlockPage(details.tabId, details.url, analysis.reasons, false);
-    } else if (effectiveVerdict === "warn") {
+      return;
+    }
+
+    if (effectiveVerdict === "warn") {
       console.info(`[KittyGuard] Heuristic warn: ${hostname} (score ${analysis.score})`);
+      setBadge(details.tabId, "warn");
       redirectToBlockPage(details.tabId, details.url, analysis.reasons, true);
+      return;
     }
   }
+
+  // Passed all checks — safe
+  setBadge(details.tabId, "safe");
 });
 
 // ─── Startup ────────────────────────────────────────────────────────────────
@@ -154,6 +254,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 // We load the blocklist every time the worker starts up.
 
 loadBlocklist();
+loadAllowlist();
 scheduleUpdates();
 
 // On first install: load the seed file immediately, then kick off
@@ -167,11 +268,21 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 // When updater.js finishes a fetch, reload the in-memory Set
 // so new blocks take effect without a full extension restart.
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "BLOCKLIST_UPDATED") {
     loadBlocklist();
   }
   if (msg.type === "FORCE_UPDATE") {
     updateBlocklist();
+  }
+  // Sent from blocked.html when user clicks "Trust this site"
+  if (msg.type === "TRUST_DOMAIN" && msg.hostname) {
+    addToAllowlist(msg.hostname).then(() => sendResponse({ ok: true }));
+    return true; // keep message channel open for async response
+  }
+  // Sent from popup.html when user removes a trusted site
+  if (msg.type === "UNTRUST_DOMAIN" && msg.hostname) {
+    removeFromAllowlist(msg.hostname).then(() => sendResponse({ ok: true }));
+    return true;
   }
 });

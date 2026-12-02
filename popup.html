@@ -69,13 +69,19 @@
       background: rgba(107, 203, 119, 0.12);
       color: var(--safe);
       border: 1px solid rgba(107, 203, 119, 0.25);
+      transition: background 0.3s, color 0.3s, border-color 0.3s;
     }
+
+    .status-pill.warn    { background: rgba(240,165,0,0.12);   color: var(--warn);   border-color: rgba(240,165,0,0.25); }
+    .status-pill.blocked { background: rgba(255,107,107,0.12); color: var(--accent); border-color: rgba(255,107,107,0.25); }
+    .status-pill.trusted { background: rgba(29,158,117,0.12);  color: #1d9e75;       border-color: rgba(29,158,117,0.25); }
+    .status-pill.idle    { background: rgba(136,136,152,0.12); color: var(--muted);  border-color: rgba(136,136,152,0.25); }
 
     .status-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: var(--safe);
+      background: currentColor;
       animation: pulse 2s ease-in-out infinite;
     }
 
@@ -216,6 +222,56 @@
       margin-bottom: 6px;
     }
 
+    /* ── Trusted sites section ── */
+    .trust-list {
+      padding: 0 16px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .trust-entry {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--safe);
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+
+    .trust-hostname {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--safe);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .trust-remove {
+      font-size: 11px;
+      color: var(--muted);
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-family: inherit;
+      padding: 2px 6px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      transition: color 0.15s;
+    }
+
+    .trust-remove:hover { color: var(--accent); }
+
+    .trust-empty {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 8px 0 4px;
+      text-align: center;
+    }
+
     /* ── Settings section ── */
     .settings {
       padding: 4px 16px 12px;
@@ -329,9 +385,9 @@
       </svg>
       <span class="logo-name">KittyGuard</span>
     </div>
-    <div class="status-pill">
+    <div class="status-pill idle" id="status-pill">
       <div class="status-dot"></div>
-      Active
+      <span id="status-label">Active</span>
     </div>
   </div>
 
@@ -403,6 +459,16 @@
     </div>
   </div>
 
+  <!-- Trusted sites -->
+  <div class="settings" id="trust-section">
+    <div class="section-head" style="padding: 8px 0;">
+      <span class="section-title">Trusted sites</span>
+    </div>
+    <div class="trust-list" id="trust-list">
+      <!-- populated by JS -->
+    </div>
+  </div>
+
   <!-- Footer -->
   <div class="footer">
     <span class="footer-text" id="last-updated">Blocklist: checking...</span>
@@ -431,10 +497,38 @@
 
     // ── Load and render stats ────────────────────────────────────────────────
 
+    async function removeTrusted(hostname) {
+      await chrome.runtime.sendMessage({ type: 'UNTRUST_DOMAIN', hostname });
+      render();
+    }
+
+    // Map badge text → human label and CSS class
+    const BADGE_STATES = {
+      "✓": { label: "Safe",    cls: "safe"    },
+      "!":  { label: "Warning", cls: "warn"    },
+      "✗": { label: "Blocked", cls: "blocked" },
+      "♥": { label: "Trusted", cls: "trusted" },
+      "":   { label: "Active",  cls: "idle"    },
+    };
+
+    async function updateStatusPill() {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab) return;
+        const badgeText = await chrome.action.getBadgeText({ tabId: tab.id });
+        const info = BADGE_STATES[badgeText] ?? BADGE_STATES[""];
+        const pill  = document.getElementById('status-pill');
+        const label = document.getElementById('status-label');
+        pill.className  = 'status-pill ' + info.cls;
+        label.textContent = info.label;
+      } catch {}
+    }
+
     async function render() {
       const data = await chrome.storage.local.get([
         'blockLog', 'blockCount', 'blocklist', 'lastUpdated',
         'settingBlocklist', 'settingHeuristics', 'settingWarnOnly',
+        'allowlist',
       ]);
 
       const log      = data.blockLog  ?? [];
@@ -485,6 +579,29 @@
         });
       }
 
+      // Trusted sites list
+      const allowlist  = data.allowlist ?? [];
+      const trustListEl = document.getElementById('trust-list');
+      trustListEl.innerHTML = '';
+
+      if (allowlist.length === 0) {
+        trustListEl.innerHTML = '<div class="trust-empty">No trusted sites yet</div>';
+      } else {
+        allowlist.forEach(hostname => {
+          const div = document.createElement('div');
+          div.className = 'trust-entry';
+          div.innerHTML = `
+            <span class="trust-hostname">${hostname}</span>
+            <button class="trust-remove" data-host="${hostname}">Remove</button>`;
+          trustListEl.appendChild(div);
+        });
+
+        // Wire up remove buttons
+        trustListEl.querySelectorAll('.trust-remove').forEach(btn => {
+          btn.addEventListener('click', () => removeTrusted(btn.dataset.host));
+        });
+      }
+
       // Settings toggles — default to true if not set
       document.getElementById('toggle-blocklist').checked  = data.settingBlocklist  ?? true;
       document.getElementById('toggle-heuristics').checked = data.settingHeuristics ?? true;
@@ -529,6 +646,7 @@
 
     // Initial render
     render();
+    updateStatusPill();
   </script>
 </body>
 </html>
