@@ -154,7 +154,7 @@ chrome.webNavigation.onBeforeNavigate.addListener((details) => {
 
 const MAX_LOG_ENTRIES = 100;
 
-async function recordBlock(url, reasons, warnOnly) {
+async function recordBlock(url, reasons, warnOnly, source = "url") {
   const result = await chrome.storage.local.get(["blockLog", "blockCount"]);
   const log    = result.blockLog  ?? [];
   const count  = result.blockCount ?? 0;
@@ -164,6 +164,7 @@ async function recordBlock(url, reasons, warnOnly) {
     hostname: extractHostname(url),
     reasons,
     warnOnly,
+    source,   // "url" = blocklist/heuristics, "content" = DOM scan
     ts: Date.now(),
   });
 
@@ -266,6 +267,44 @@ chrome.runtime.onInstalled.addListener((details) => {
   }
 });
 
+// ─── Content scan handler ─────────────────────────────────────────────────────
+// Extracted into its own async function so we can use await freely.
+// Called from the message listener below, which cannot itself be async
+// without breaking the sendResponse return-true pattern.
+
+async function handleContentScanResult({ hostname, url, score, reasons }) {
+  // Skip if already trusted
+  if (isAllowed(hostname)) return;
+
+  // Respect the content scanning toggle
+  const { settingContent } = await chrome.storage.local.get("settingContent");
+  if (settingContent === false) return;
+
+  const CONTENT_BLOCK_SCORE = 80;
+  const CONTENT_WARN_SCORE  = 40;
+
+  const { settingWarnOnly } = await chrome.storage.local.get("settingWarnOnly");
+  const warnOnly = settingWarnOnly ?? false;
+
+  if (score >= CONTENT_BLOCK_SCORE && !warnOnly) {
+    console.warn(`[KittyGuard] Content scan block: ${hostname} (score ${score})`);
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && extractHostname(tab.url) === hostname) {
+      setBadge(tab.id, "blocked");
+      recordBlock(url, reasons, false, "content");
+      redirectToBlockPage(tab.id, url, reasons, false);
+    }
+  } else if (score >= CONTENT_WARN_SCORE) {
+    console.info(`[KittyGuard] Content scan warn: ${hostname} (score ${score})`);
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && extractHostname(tab.url) === hostname) {
+      setBadge(tab.id, "warn");
+      recordBlock(url, reasons, true, "content");
+      redirectToBlockPage(tab.id, url, reasons, true);
+    }
+  }
+}
+
 // When updater.js finishes a fetch, reload the in-memory Set
 // so new blocks take effect without a full extension restart.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -275,6 +314,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "FORCE_UPDATE") {
     updateBlocklist();
   }
+  // Sent from content.js after scanning a loaded page
+  if (msg.type === "CONTENT_SCAN_RESULT") {
+    handleContentScanResult(msg); // async — fire and forget
+    return;
+  }
+
   // Sent from blocked.html when user clicks "Trust this site"
   if (msg.type === "TRUST_DOMAIN" && msg.hostname) {
     addToAllowlist(msg.hostname).then(() => sendResponse({ ok: true }));

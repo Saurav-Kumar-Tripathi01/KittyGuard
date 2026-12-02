@@ -36,6 +36,14 @@
     "128": "icons/icon128.png"
   },
 
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js":      ["content.js"],
+      "run_at":  "document_idle"
+    }
+  ],
+
   "web_accessible_resources": [
     {
       "resources": ["blocked.html"],

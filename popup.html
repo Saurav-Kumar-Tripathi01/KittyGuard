@@ -490,6 +490,18 @@
 
     <div class="setting-row">
       <div>
+        <div class="setting-label">Content scanning</div>
+        <div class="setting-sub">Scan page text and forms</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="toggle-content" checked>
+        <div class="toggle-track"></div>
+        <div class="toggle-thumb"></div>
+      </label>
+    </div>
+
+    <div class="setting-row">
+      <div>
         <div class="setting-label">Warn instead of block</div>
         <div class="setting-sub">Show warning, don't hard-block</div>
       </div>
@@ -581,7 +593,7 @@
     async function render() {
       const data = await chrome.storage.local.get([
         'blockLog', 'blockCount', 'blocklist', 'lastUpdated',
-        'settingBlocklist', 'settingHeuristics', 'settingWarnOnly',
+        'settingBlocklist', 'settingHeuristics', 'settingWarnOnly', 'settingContent',
         'allowlist', 'feedHealth', 'lastUpdateOk', 'lastUpdateAttempt',
       ]);
 
@@ -658,9 +670,13 @@
 
           const firstReason = entry.reasons?.[0] ?? (entry.warnOnly ? 'Suspicious domain' : 'On blocklist');
 
+          const sourceTag = entry.source === 'content'
+            ? `<span style="font-size:9px;background:rgba(255,107,107,0.15);color:var(--accent);border-radius:4px;padding:1px 5px;margin-left:4px;">DOM</span>`
+            : '';
+
           div.innerHTML = `
             <div style="min-width:0">
-              <div class="log-hostname">${entry.hostname ?? '—'}</div>
+              <div class="log-hostname">${entry.hostname ?? '—'}${sourceTag}</div>
               <div class="log-reason">${firstReason}</div>
             </div>
             <div class="log-time">${timeAgo(entry.ts)}</div>`;
@@ -695,6 +711,7 @@
       // Settings toggles — default to true if not set
       document.getElementById('toggle-blocklist').checked  = data.settingBlocklist  ?? true;
       document.getElementById('toggle-heuristics').checked = data.settingHeuristics ?? true;
+      document.getElementById('toggle-content').checked    = data.settingContent    ?? true;
       document.getElementById('toggle-warnonly').checked   = data.settingWarnOnly   ?? false;
     }
 
@@ -702,11 +719,12 @@
     // When a toggle changes, save it to storage.
     // background.js will read these settings on the next navigation check.
 
-    ['toggle-blocklist', 'toggle-heuristics', 'toggle-warnonly'].forEach(id => {
+    ['toggle-blocklist', 'toggle-heuristics', 'toggle-content', 'toggle-warnonly'].forEach(id => {
       document.getElementById(id).addEventListener('change', (e) => {
         const key = {
           'toggle-blocklist':  'settingBlocklist',
           'toggle-heuristics': 'settingHeuristics',
+          'toggle-content':    'settingContent',
           'toggle-warnonly':   'settingWarnOnly',
         }[id];
         chrome.storage.local.set({ [key]: e.target.checked });
