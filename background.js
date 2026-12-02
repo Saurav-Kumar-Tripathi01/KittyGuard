@@ -178,8 +178,8 @@ async function recordBlock(url, reasons, warnOnly, source = "url") {
 
 // ─── Redirect helper ─────────────────────────────────────────────────────────
 
-function redirectToBlockPage(tabId, blockedUrl, reasons = [], warnOnly = false) {
-  recordBlock(blockedUrl, reasons, warnOnly); // fire-and-forget — don't await
+function redirectToBlockPage(tabId, blockedUrl, reasons = [], warnOnly = false, source = "url") {
+  recordBlock(blockedUrl, reasons, warnOnly, source); // fire-and-forget — don't await
   const params = new URLSearchParams({
     blocked: blockedUrl,
     reasons: reasons.join("||"),   // join multiple reasons with a separator

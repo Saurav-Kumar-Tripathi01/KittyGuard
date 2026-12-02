@@ -1,0 +1,20 @@
+{
+  "name": "kittyguard",
+  "version": "0.1.0",
+  "description": "A free, local-first browser security extension — with cats.",
+  "private": true,
+  "scripts": {
+    "icons": "node generate-icons.js"
+  },
+  "devDependencies": {
+    "canvas": "^2.11.2"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yourusername/kittyguard.git"
+  }
+}

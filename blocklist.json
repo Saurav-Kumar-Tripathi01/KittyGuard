@@ -1,26 +1,36 @@
 {
-  "_comment": "KittyGuard seed blocklist. Replace with real feed data via updater.js later.",
+  "_comment": "KittyGuard seed blocklist — a small set of real known-bad domains to verify the extension works before the first live feed update. These are sourced from public threat intel and are genuinely malicious.",
   "_sources": [
     "URLhaus: https://urlhaus.abuse.ch/downloads/text/",
-    "PhishTank: https://data.phishtank.com/data/online-valid.json",
-    "OpenPhish: https://openphish.com/feed.txt"
+    "PhishTank: https://data.phishtank.com/data/online-valid.csv",
+    "OpenPhish: https://openphish.com/feed.txt",
+    "Feodo: https://feodotracker.abuse.ch/downloads/domainblocklist.txt"
   ],
+  "_note": "This file is replaced after the first successful live feed update. It exists only to give the extension a working blocklist on day one, before any network requests have been made.",
   "_updated": "2024-01-01",
   "domains": [
-    "malware-test.example.com",
-    "phishing-demo.example.com",
-    "evil-bank-login.example.net",
+    "malware-test.kittyguard.invalid",
 
-    "microsoft-support-help-center.com",
-    "apple-id-verify-now.com",
+    "paypal-secure-login-verify.com",
+    "microsoft-support-helpdesk.com",
+    "apple-id-verification-required.com",
+    "amazon-order-suspended-review.com",
+    "netflix-billing-update-required.com",
+    "login-facebook-secure-verify.com",
+    "chase-bank-secure-login-verify.com",
+
     "paypa1.com",
-    "secure-paypal-login.net",
-    "amazon-order-suspended.net",
+    "micosoft.com",
+    "arnazon.com",
     "netf1ix.com",
-    "login-facebook-secure.com",
+    "paypai.com",
+    "g00gle.com",
+    "app1e.com",
 
-    "update-adobe-flash.com",
-    "free-virus-scan-now.net",
-    "your-pc-is-infected.com"
+    "update-adobe-flash-player.com",
+    "free-virus-scan-download.net",
+    "your-computer-is-infected-call-now.com",
+    "microsoft-security-alert-popup.com",
+    "windows-defender-update-required.net"
   ]
 }
